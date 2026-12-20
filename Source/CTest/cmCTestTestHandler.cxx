@@ -2165,18 +2165,61 @@ void cmCTestTestHandler::ExpandTestsToRunInformationForRerunFailed()
   }
 }
 
+// A simple parser for extracting test names from a Visual Studio playlist file
+class cmPlaylistParser : public cmXMLParser
+{
+public:
+  std::set<std::string> TestNames;
+
+  static bool isPlaylist(char const* filename) {
+    cmsys::ifstream ifs(filename);
+    std::string firstLine;
+    std::getline(ifs, firstLine);
+    return (firstLine.find("<Playlist") != std::string::npos);
+  }
+
+protected:
+  void StartElement(std::string const& name, char const** atts) override
+  {
+    if (name != "Property") {
+      return;
+    }
+
+    char const* property = FindAttribute(atts, "Name");
+    if (property &&
+        std::string_view(property) == "TestWithNormalizedFullyQualifiedName") {
+      if (char const* value = FindAttribute(atts, "Value")) {
+        TestNames.emplace(value);
+      }
+    }
+  }
+
+  void EndElement(std::string const&) override {}
+};
+
+
 std::optional<std::set<std::string>> cmCTestTestHandler::ReadTestListFile(
   std::string const& testListFileName) const
 {
-  cmsys::ifstream ifs(testListFileName.c_str());
-  if (ifs) {
-    if (auto result = ReadTestListFromStream(ifs)) {
-      return result;
+  std::optional<std::set<std::string>> tests;
+
+  if (cmPlaylistParser::isPlaylist(testListFileName.c_str())) {
+    cmPlaylistParser playlistParser;
+    playlistParser.ParseFile(testListFileName.c_str());
+    tests = playlistParser.TestNames;
+  } else {
+    cmsys::ifstream ifs(testListFileName.c_str());
+    if (ifs) {
+      tests = ReadTestListFromStream(ifs);
     }
   }
-  cmCTestLog(this->CTest, ERROR_MESSAGE, "Problem reading test list file: "_s,
-             testListFileName, " while generating list of tests to run.\n"_s);
-  return std::nullopt;
+
+  if (!tests) {
+    cmCTestLog(this->CTest, ERROR_MESSAGE,
+               "Problem reading test list file: "_s, testListFileName,
+               " while generating list of tests to run.\n"_s);
+  }
+  return tests;
 }
 
 void cmCTestTestHandler::RecordCustomTestMeasurements(cmXMLWriter& xml,
